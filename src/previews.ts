@@ -1,3 +1,4 @@
+import { isExternalChain, sameBytes } from './librarian'
 import type { A2Program } from './a2sysex'
 import type { LoadedCard } from './cards'
 
@@ -21,17 +22,28 @@ const NAME_BYTES = [9, 16]
 export const soundKey = (raw: Uint8Array) =>
   Array.from(raw, (b, i) => (i >= NAME_BYTES[0] && i < NAME_BYTES[1] ? '' : b.toString(16).padStart(2, '0'))).join('')
 
+type PreviewIndex = Map<string, { url: string; chainPacked: Uint8Array }[]>
+
+/** External chain numbers are local to the card. Compare the chain bytes only on a sound match. */
+export function previewFor(index: PreviewIndex, raw: Uint8Array, chainPacked: Uint8Array) {
+  return index.get(soundKey(raw))?.find((entry) => !isExternalChain(raw[0]) || sameBytes(entry.chainPacked, chainPacked))?.url
+}
+
 /**
  * Maps each library patch that has a preview to its URL, keyed by sound. A patch copied to the
  * destination keeps its preview; once its parameters are edited it no longer matches.
  */
 export function buildPreviewIndex(cards: LoadedCard[], files: Record<string, string> = previewFiles) {
-  const index = new Map<string, string>()
+  const index: PreviewIndex = new Map()
   for (const card of cards) {
     const folder = card.file.replace(/\.syx$/i, '').toUpperCase()
     for (const program of card.bank.programs) {
       const url = files[`${folder}/${String(program.slot).padStart(2, '0')}`]
-      if (url) index.set(soundKey(program.raw), url)
+      if (!url) continue
+      const key = soundKey(program.raw)
+      const entries = index.get(key) ?? []
+      entries.push({ url, chainPacked: card.bank.chainPacked })
+      index.set(key, entries)
     }
   }
   return index

@@ -42,7 +42,7 @@ if (!source || !existsSync(source)) {
 const target = fileURLToPath(new URL('../assets/cards/', import.meta.url))
 mkdirSync(target, { recursive: true })
 
-const isA2Dump = (b) => b.length === DUMP_BYTES && b[0] === 0xf0 && b[1] === 0x42 && (b[2] & 0xf0) === 0x30 && b[3] === 0x2d && b[4] === 0x4c && b.at(-1) === 0xf7
+const isA2Dump = (b) => b.length === DUMP_BYTES && b[0] === 0xf0 && b[1] === 0x42 && (b[2] & 0xf0) === 0x30 && b[3] === 0x2d && b[4] === 0x4c && b.at(-1) === 0xf7 && b.subarray(5, -1).every((byte) => byte < 0x80)
 
 let imported = 0
 for (const file of readdirSync(source).filter((f) => /\.syx$/i.test(f))) {

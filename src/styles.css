@@ -12,10 +12,12 @@
 
 .dialog { width: min(420px, calc(100vw - 32px)); padding: 22px; color: inherit; background: #20221e; border: 1px solid #4d5047; border-radius: 12px; }
 .dialog::backdrop { background: rgb(0 0 0 / .55); }
+.dialog { overflow-wrap: anywhere; }
+.export-warning { margin-top: 3px; color: #e5a07a; font-size: 12px; }
 .dialog h3 { margin: 0 0 8px; font-size: 18px; }
 .dialog p { color: #c9cbc0; line-height: 1.5; margin-bottom: 14px; }
 .dialog input { width: 100%; padding: 9px 11px; margin-bottom: 16px; color: inherit; background: #151614; border: 1px solid #4d5047; border-radius: 7px; font: 15px ui-monospace, Menlo, monospace; letter-spacing: .08em; }
-.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 
 @font-face { font-family: 'DSEG7 Classic'; src: url('../node_modules/dseg/fonts/DSEG7-Classic/DSEG7Classic-Bold.woff2') format('woff2'); font-weight: 700; font-display: block; }
 .slot .led { font-family: 'DSEG7 Classic', ui-monospace, monospace; font-weight: 700; font-size: 13px; color: var(--led); text-shadow: 0 0 6px var(--led-glow); letter-spacing: .06em; }

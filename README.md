@@ -42,6 +42,14 @@ redistribution license. Download *Korg A2 Complete files* from [korgaseries.info
 
 Without cards the app still works: open any full A2 dump with **Open dump**.
 
+If different dumps share a library name, choose **Keep both**, **Skip** or **Replace**. Bundled cards are read-only. Identical duplicates with the same name are skipped.
+
+## Working on a destination
+
+- **Save** updates the in-memory restore point for a single preset. **Export** downloads the entire destination, including current edits, as `NEWCRD.SYX`.
+- **Unexported changes** tracks differences from the last load or export. The app asks before replacing an edited destination and requests a browser warning on reload or exit. The indicator clears when the download starts. If you cancel the download, export again before closing.
+- Editing the origin cancels a pending cut. Empty slots cannot be copied or cut. The names `INIT` and `INIT 00`–`INIT 99` mark empty slots and are reserved.
+
 ## Audio previews
 
 Put an AAC file at `assets/previews/<CARD FILE>/<slot>.m4a`, e.g. `assets/previews/GUIT1/00.m4a`
@@ -56,7 +64,7 @@ npm test        # Vitest: SysEx parsing, librarian rules, decoder, i18n, preview
 npm run build   # type-check and production build in dist/
 ```
 
-Tests use synthetic dumps; the ones on real cards run only when the dumps have been imported.
+Synthetic tests cover all 97 internal chains and a simulated external chain. Tests on real cards run when the dumps have been imported.
 
 **Versioning:** every commit bumps the version by 0.1 (0.5 → 0.6 → …), shown in the footer. Enable the hook once per clone with `git config core.hooksPath .githooks`; skip it for a single commit (e.g. an amend) with `SKIP_VERSION_BUMP=1 git commit …`.
 

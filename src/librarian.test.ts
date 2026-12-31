@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createInitializedBank, programName, setProgramName } from './a2sysex'
-import { type Banks, ChainConflictError, copyClip, dropMode, isEmptyProgram, moveProgram, pasteProgram, revertSound, sameSound } from './librarian'
+import { type Banks, hasUnexportedChanges, originMatches, renameProgram, replaceProgram, ChainConflictError, copyClip, dropMode, isEmptyProgram, moveProgram, pasteProgram, revertSound, sameSound } from './librarian'
 import { syntheticBank } from './test-fixtures'
 
 const EXTERNAL = 0x81
@@ -139,5 +139,56 @@ describe('revertSound', () => {
     const reverted = revertSound(edited, original.raw)
     expect(sameSound(reverted.raw, original.raw)).toBe(true)
     expect(programName(reverted)).toBe('MINE')
+  })
+})
+
+describe('protecting the destination', () => {
+  const dst = (slot: number) => ({ side: 'destination' as const, slot })
+
+  it('a delayed cut cannot clear a newly dropped patch', () => {
+    const banks = twoCards()
+    const cut = copyClip(banks, dst(0), true)
+    const drop = pasteProgram(banks, copyClip(banks, { side: 'source', slot: 5 }), dst(0))
+    expect(originMatches(drop, cut)).toBe(false)
+    expect(() => moveProgram(drop, cut, dst(1))).toThrow(/changed/)
+    expect(names(drop, 'destination').slice(0, 2)).toEqual(['P1-05', 'P2-01'])
+  })
+
+  it('invalidates a cut on rename or sound change, but allows unrelated edits', () => {
+    const banks = twoCards()
+    const bank = banks.destination!
+    const cut = copyClip(banks, dst(0), true)
+    const renamed = renameProgram(bank.programs[0], 'GUITAR')
+    expect(originMatches({ ...banks, destination: replaceProgram(bank, 0, renamed) }, cut)).toBe(false)
+    const changed = { ...renamed, raw: bank.programs[0].raw.slice() }
+    changed.raw[19] ^= 1
+    expect(originMatches({ ...banks, destination: replaceProgram(bank, 0, changed) }, cut)).toBe(false)
+    const other = { ...banks, destination: replaceProgram(bank, 7, renamed) }
+    expect(originMatches(other, cut)).toBe(true)
+    expect(names(moveProgram(other, cut, dst(4)), 'destination')[4]).toBe('P2-00')
+  })
+
+  it('rejects empty slots for both copy and cut', () => {
+    const banks = twoCards(createInitializedBank(syntheticBank()))
+    for (const cut of [false, true]) expect(() => copyClip(banks, dst(0), cut)).toThrow(/empty slot/)
+  })
+
+  it('protects INIT markers after normalisation', () => {
+    const p = syntheticBank().programs[0]
+    for (const name of ['', '   ', 'INIT   ', 'INIT 03', 'INIT 123']) expect(() => renameProgram(p, name)).toThrow(/reserved/)
+    expect(programName(renameProgram(p, 'INITIAL'))).toBe('INITIAL')
+  })
+
+  it('compares the whole destination to its last load or export independently of the editor', () => {
+    const bank = syntheticBank()
+    const renamed = replaceProgram(bank, 0, renameProgram(bank.programs[0], 'MINE'))
+    expect(hasUnexportedChanges(renamed, bank)).toBe(true)
+    expect(hasUnexportedChanges(renamed, renamed)).toBe(false)
+    expect(hasUnexportedChanges(replaceProgram(renamed, 0, bank.programs[0]), bank)).toBe(false)
+    expect(hasUnexportedChanges(replaceProgram(bank, 1, setProgramName(bank.programs[1], 'INIT')), bank)).toBe(true)
+    const banks = twoCards(bank)
+    const moved = moveProgram(banks, copyClip(banks, dst(1)), dst(2))
+    expect(hasUnexportedChanges(moved.destination, bank)).toBe(true)
+    expect(hasUnexportedChanges(createInitializedBank(bank), bank)).toBe(true)
   })
 })

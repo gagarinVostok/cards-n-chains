@@ -12,7 +12,14 @@ npm run import-cards -- "/percorso/Korg_A2_Complete_files"   # facoltativo, vedi
 npm run dev
 ```
 
-Importa soltanto dump completi identificati dall'header `F0 42 3n 2D 4C`. L'export produce `NEWCRD.SYX`.
+L'app accetta dump completi di 16.684 byte con intestazione `F0 42 3n 2D 4C`, dati a 7 bit e terminatore `F7`. Il canale può variare da `30` a `3F`.
+
+## Lavorare sulla destinazione
+
+- **Registra** aggiorna il punto di ripristino del singolo preset in memoria. **Esporta** avvia il download dell'intera destinazione in `NEWCRD.SYX`, comprese le modifiche correnti.
+- La dicitura **Modifiche da esportare** resta visibile finché la card è diversa dall'ultima versione aperta o esportata. L'app chiede conferma prima di sostituirla e richiede al browser un avviso in caso di chiusura o ricaricamento. Verifica che il download sia terminato prima di uscire. Se lo annulli, esporta di nuovo.
+- Un taglio si annulla se cambia il preset di origine. Gli slot vuoti non si possono copiare o tagliare. I nomi `INIT` e `INIT 00`–`INIT 99` sono riservati agli slot vuoti.
+- Se due dump diversi hanno lo stesso nome in libreria, scegli **Mantieni entrambe**, **Ignora** o **Sostituisci**. Le card in `assets/cards/` sono di sola lettura. I duplicati identici con lo stesso nome vengono ignorati.
 
 ## Test
 
@@ -20,7 +27,7 @@ Importa soltanto dump completi identificati dall'header `F0 42 3n 2D 4C`. L'expo
 npm test
 ```
 
-I test usano dump sintetici generati in `src/test-fixtures.ts`. Verificano inoltre il round-trip byte per byte di ogni card reale in `assets/cards/`.
+I test usano dump sintetici generati in `src/test-fixtures.ts` e verificano l’editor su tutte le 97 chain interne e su una chain esterna sintetica. Verificano inoltre il round-trip byte per byte di ogni card reale in `assets/cards/`.
 
 **Versioni:** ogni commit aumenta la versione di 0.1 (0.5 → 0.6 → …), mostrata nel footer. Attiva l'hook una volta per copia con `git config core.hooksPath .githooks`; per saltarlo in un singolo commit (es. un amend) usa `SKIP_VERSION_BUMP=1 git commit …`.
 

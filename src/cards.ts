@@ -1,9 +1,10 @@
+import { knownCardFile, nextCardName } from './cardImport'
 import { AppError } from './errors'
 import { type A2Bank, parseA2AllDump } from './a2sysex'
-import { isExternalChain } from './librarian'
+import { isExternalChain, sameBytes } from './librarian'
 
 /** Read-only card dumps bundled with the app (assets/cards). */
-const urls = import.meta.glob('/assets/cards/*.SYX', { query: '?url', import: 'default', eager: true }) as Record<string, string>
+const urls = import.meta.glob('/assets/cards/*.[sS][yY][xX]', { query: '?url', import: 'default', eager: true }) as Record<string, string>
 
 export type CardGroup = 'A3' | 'A2' | 'custom' | 'chains'
 export const CARD_GROUPS: { id: CardGroup; label: string }[] = [
@@ -48,11 +49,21 @@ export const cardGroups = (file: string): CardGroup[] => cardInfo(file)?.groups 
 
 export type LibraryCard = { file: string; url: string }
 /** `source`: bundled in the build (assets/cards) or added by the user and kept in this browser. */
-export type LoadedCard = LibraryCard & { bank: A2Bank; externalChains: number; source: 'bundled' | 'browser' }
+export type LoadedCard = LibraryCard & { bank: A2Bank; externalChains: number; source: 'bundled' | 'browser'; storedFile?: string }
 
-export const libraryCards: LibraryCard[] = Object.entries(urls)
-  .map(([path, url]) => ({ file: path.split('/').pop()!, url }))
-  .sort((a, b) => cardName(a.file).localeCompare(cardName(b.file), 'it'))
+export function bundledCards(files: Record<string, string>): LibraryCard[] {
+  const entries = Object.entries(files).map(([path, url]) => ({ file: path.split('/').pop()!, url }))
+  // Keep the original URL and preserve distinct files when two names refer to the same card.
+  const reserved = new Set(entries.map(({ file }) => file))
+  return entries.map(({ file, url }) => {
+    const known = knownCardFile(file)
+    if (!known || reserved.has(known)) return { file, url }
+    reserved.add(known)
+    return { file: known, url }
+  }).sort((a, b) => cardName(a.file).localeCompare(cardName(b.file), 'it'))
+}
+
+export const libraryCards = bundledCards(urls)
 
 export function cardFromBytes(file: string, data: ArrayBuffer, source: LoadedCard['source'], url = ''): LoadedCard {
   const bank = parseA2AllDump(data)
@@ -66,8 +77,22 @@ export async function loadCard(card: LibraryCard): Promise<LoadedCard> {
   return cardFromBytes(card.file, await response.arrayBuffer(), 'bundled', card.url)
 }
 
-/** Bundled cards first; a browser card with the same file name as a bundled one is ignored. Sorted by full name. */
+/**
+ * A local build can gain a bundled card after a different dump was stored under that name.
+ * Preserve its IndexedDB key for deletion but give the browser copy its own display name.
+ */
 export function mergeLibrary(bundled: LoadedCard[], browser: LoadedCard[]) {
-  const names = new Set(bundled.map((c) => c.file.toUpperCase()))
-  return [...bundled, ...browser.filter((c) => !names.has(c.file.toUpperCase()))].sort((a, b) => cardName(a.file).localeCompare(cardName(b.file), 'it'))
+  const originals = new Map(bundled.map((card) => [card.file.toUpperCase(), card]))
+  const used = new Set([...bundled, ...browser].map((card) => card.file.toUpperCase()))
+  const cards = [...bundled]
+  for (const card of browser) {
+    const original = originals.get(card.file.toUpperCase())
+    if (!original) cards.push(card)
+    else if (!sameBytes(original.bank.bytes, card.bank.bytes)) {
+      const file = nextCardName(card.file, (name) => used.has(name.toUpperCase()))
+      used.add(file.toUpperCase())
+      cards.push({ ...card, file, storedFile: card.file })
+    }
+  }
+  return cards.sort((a, b) => cardName(a.file).localeCompare(cardName(b.file), 'it'))
 }

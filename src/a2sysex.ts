@@ -57,10 +57,11 @@ export function packKorg(source: Uint8Array) {
 export function parseA2AllDump(input: ArrayBuffer): A2Bank {
   const bytes = new Uint8Array(input)
   if (bytes.length !== A2_ALL_DUMP_BYTES) throw new AppError('badSize', { size: bytes.length, expected: A2_ALL_DUMP_BYTES })
-  if (bytes[0] !== 0xf0 || bytes[1] !== 0x42 || bytes[3] !== A2_MODEL || bytes[4] !== ALL_DUMP || bytes.at(-1) !== 0xf7) {
+  if (bytes[0] !== 0xf0 || bytes[1] !== 0x42 || (bytes[2] & 0xf0) !== 0x30 || bytes[3] !== A2_MODEL || bytes[4] !== ALL_DUMP || bytes.at(-1) !== 0xf7) {
     throw new AppError('badHeader')
   }
-  const packed = bytes.slice(5, -1)
+  const packed = bytes.subarray(5, -1)
+  if (packed.some((byte) => byte >= 0x80)) throw new AppError('badPayload')
   const raw = unpackKorg(packed.slice(CHAIN_PACKED_BYTES), PROGRAM_RAW_BYTES)
   return {
     bytes,

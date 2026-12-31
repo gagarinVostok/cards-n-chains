@@ -26,6 +26,12 @@ export const isExternalChain = (chain: number) => chain >= 0x80
  */
 export const isEmptyProgram = (program: A2Program) => /^INIT( \d{2})?$/.test(programName(program))
 
+export function renameProgram(program: A2Program, name: string) {
+  const next = setProgramName(program, name)
+  if (isEmptyProgram(next) || !programName(next).trim()) throw new AppError('invalidName')
+  return next
+}
+
 const NAME_BYTES = [9, 16]
 
 /** True when two programs sound the same: every byte matches except the 7-char name. */
@@ -40,14 +46,28 @@ export function revertSound(current: A2Program, original: Uint8Array): A2Program
   return { ...current, raw }
 }
 
-export function sameChainArea(a: Uint8Array, b: Uint8Array) {
-  return a.length === b.length && a.every((byte, i) => byte === b[i])
+export function sameBytes(a: Uint8Array, b: Uint8Array) {
+  return a === b || a.length === b.length && a.every((byte, i) => byte === b[i])
+}
+
+/** The panel baseline is per sound. The export snapshot also tracks names and cleared slots. */
+export function hasUnexportedChanges(bank: A2Bank | null, snapshot: A2Bank | null) {
+  if (!bank || bank === snapshot) return false
+  return !snapshot || bank.channel !== snapshot.channel || !sameBytes(bank.chainPacked, snapshot.chainPacked)
+    || bank.programs.some((p, i) => !sameBytes(p.raw, snapshot.programs[i].raw))
+}
+
+export function originMatches(banks: Banks, clip: Clip) {
+  const origin = banks[clip.from.side]
+  return Boolean(origin && sameBytes(origin.chainPacked, clip.chainPacked)
+    && sameBytes(origin.programs[clip.from.slot].raw, clip.program.raw))
 }
 
 export function copyClip(banks: Banks, from: SlotRef, cut = false): Clip {
   const bank = banks[from.side]
   if (!bank) throw new AppError('noCard')
   const program = bank.programs[from.slot]
+  if (isEmptyProgram(program)) throw new AppError('emptyOrigin')
   return { from, program: { ...program, raw: program.raw.slice() }, chainPacked: bank.chainPacked, cut }
 }
 
@@ -57,7 +77,7 @@ export function copyClip(banks: Banks, from: SlotRef, cut = false): Clip {
  */
 export function assertChainCompatible(clip: Clip, target: A2Bank) {
   const chain = clip.program.raw[0]
-  if (!isExternalChain(chain) || sameChainArea(clip.chainPacked, target.chainPacked)) return
+  if (!isExternalChain(chain) || sameBytes(clip.chainPacked, target.chainPacked)) return
   throw new ChainConflictError('chainConflict', { name: programName(clip.program), from: clip.from, chain: chainLabel(chain) })
 }
 
@@ -90,9 +110,10 @@ export function dropMode(from: SlotRef, to: SlotRef, alt: boolean): DropMode | n
 /** Pastes the clip into `to`, then marks the origin slot as INIT (on either card). */
 export function moveProgram(banks: Banks, clip: Clip, to: SlotRef): Banks {
   if (clip.from.side === to.side && clip.from.slot === to.slot) return banks
-  const pasted = pasteProgram(banks, clip, to)
-  const origin = pasted[clip.from.side]
+  const origin = banks[clip.from.side]
   if (!origin) throw new AppError('originClosed')
+  if (!originMatches(banks, clip)) throw new AppError('originChanged')
+  const pasted = pasteProgram(banks, clip, to)
   const cleared = setProgramName(origin.programs[clip.from.slot], 'INIT')
-  return { ...pasted, [clip.from.side]: replaceProgram(origin, clip.from.slot, cleared) }
+  return { ...pasted, [clip.from.side]: replaceProgram(pasted[clip.from.side]!, clip.from.slot, cleared) }
 }

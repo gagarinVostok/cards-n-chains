@@ -1,18 +1,17 @@
 import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { createInitializedBank, type A2Bank, type A2Program, parseA2AllDump, programName, serializeA2AllDump, setProgramName } from './a2sysex'
+import { A2_ALL_DUMP_BYTES, createInitializedBank, type A2Bank, type A2Program, parseA2AllDump, programName, serializeA2AllDump, setProgramName } from './a2sysex'
 import { CardPanel, ProgramPanel } from './CardPanel'
 import { Dialog, type DialogRequest } from './Dialog'
 import { Toast, type ToastMessage } from './Toast'
-import { errorMessage } from './errors'
+import { AppError, errorMessage } from './errors'
 import { type Lang, LangContext, STRINGS, initialLang, saveLang, useT } from './i18n'
 import { ChainIcon, ExportIcon, InfoIcon, NewIcon, OpenIcon, PauseIcon, PlayIcon, TrashIcon } from './icons'
-import { type Preview, buildPreviewIndex, soundKey } from './previews'
-import { CARD_GROUPS, type CardGroup, type LoadedCard, cardFromBytes, cardGroups, cardInfo, cardName, libraryCards, loadCard, mergeLibrary } from './cards'
-import { selectCardFiles } from './cardImport'
-import { deleteStoredCard, listStoredCards, storeCards } from './cardStore'
+import { type Preview, buildPreviewIndex, previewFor } from './previews'
+import { CARD_GROUPS, type CardGroup, type LoadedCard, cardGroups, cardInfo, cardName } from './cards'
+import { useCardLibrary } from './useCardLibrary'
 import { ImportDialog } from './ImportDialog'
-import { type Banks, type Clip, type DropMode, type Side, type SlotRef, chainLabel, copyClip, dropMode, isEmptyProgram, sameSound, moveProgram, pasteProgram, replaceProgram, revertSound, slotNumber } from './librarian'
+import { type Banks, type Clip, type DropMode, type Side, type SlotRef, chainLabel, copyClip, dropMode, hasUnexportedChanges, isEmptyProgram, originMatches, renameProgram, sameSound, moveProgram, pasteProgram, replaceProgram, revertSound, slotNumber } from './librarian'
 import { version } from '../package.json'
 import '@fontsource/roboto-mono/latin-500.css'
 import './styles.css'
@@ -59,59 +58,41 @@ function App() {
   /** Shows feedback in the toast; an empty text dismisses it. */
   const setMessage = (text: string) => setToast(text ? { id: Date.now() + Math.random(), text } : null)
   const [drag, setDrag] = useState<SlotRef | null>(null)
-  const [library, setLibrary] = useState<{ cards: LoadedCard[]; failed: string[] }>({ cards: [], failed: [] })
   const [importing, setImporting] = useState(false)
-  // Bundled cards (assets/cards, absent from the public build) are loaded once; browser cards on every refresh.
-  const bundled = useRef<Promise<{ cards: LoadedCard[]; failed: string[] }> | null>(null)
-  async function refreshLibrary() {
-    bundled.current ??= Promise.allSettled(libraryCards.map(loadCard)).then((results) => ({
-      cards: results.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : [])),
-      failed: libraryCards.filter((_, i) => results[i].status === 'rejected').map((c) => c.file),
-    }))
-    const [fromBuild, stored] = await Promise.all([bundled.current, listStoredCards()])
-    const fromBrowser = stored.flatMap((c) => { try { return [cardFromBytes(c.file, c.bytes.slice().buffer, 'browser')] } catch { return [] } })
-    setLibrary({ cards: mergeLibrary(fromBuild.cards, fromBrowser), failed: fromBuild.failed })
-  }
-  useEffect(() => { refreshLibrary() }, [])
+  const { library, busy, storageError, conflict, closeConflict, importFiles, deleteRequest } = useCardLibrary(t, setMessage)
+  const fileRequests = useRef({ source: 0, destination: 0 })
+  const [exportSnapshot, setExportSnapshot] = useState<A2Bank | null>(null)
+  const dirty = hasUnexportedChanges(banks.destination, exportSnapshot)
+  const dirtyRef = useRef(dirty)
+  dirtyRef.current = dirty
 
-  /** Adds the user's own dumps to the browser library (after they accepted responsibility in the dialog). */
-  async function importFiles(files: File[]) {
-    const read = await Promise.all(files.map(async (f) => ({ name: f.name, bytes: new Uint8Array(await f.arrayBuffer()) })))
-    const { cards, skipped } = selectCardFiles(read)
-    if (!cards.length) return setMessage(t.importNone)
-    try {
-      await storeCards(cards)
-      await refreshLibrary()
-      setMessage(t.importDone(cards.length, skipped.length))
-    } catch {
-      setMessage(t.importFailed)
+  useEffect(() => {
+    if (!dirty) return
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault()
+      event.returnValue = true
     }
-  }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [dirty])
 
-  /** Deletes one card the user added from this browser's library (an open copy in the source stays). */
-  function deleteBrowserCard(card: LoadedCard) {
-    const name = cardName(card.file)
-    setDialog({
-      title: t.deleteTitle(name),
-      body: t.deleteBody,
-      confirmLabel: t.deleteConfirm,
-      onConfirm: async () => {
-        await deleteStoredCard(card.file)
-        await refreshLibrary()
-        setMessage(t.deleted(name))
-      },
-    })
-  }
-
+  useEffect(() => {
+    if (clip?.cut && !originMatches(banks, clip)) {
+      setClip(null)
+      setMessage(t.errors.originChanged())
+    }
+  }, [banks, clip])
 
   // One audio player for every preview: starting one stops the previous.
   const previews = useMemo(() => buildPreviewIndex(library.cards), [library.cards])
   /** A destination patch edited after it arrived keeps its original preview, shown as disabled. */
   const previewLookup = (ref: SlotRef, program: A2Program) => {
-    const url = previews.get(soundKey(program.raw))
+    const bank = banks[ref.side]
+    if (!bank) return
+    const url = previewFor(previews, program.raw, bank.chainPacked)
     if (url) return { url, disabled: false }
     const original = ref.side === 'destination' ? baseline[ref.slot] : undefined
-    const stale = original && previews.get(soundKey(original))
+    const stale = original && previewFor(previews, original, bank.chainPacked)
     return stale ? { url: stale, disabled: true } : undefined
   }
   const audio = useRef<HTMLAudioElement | null>(null)
@@ -141,14 +122,18 @@ function App() {
 
   /** Replaces a whole card: selection and a clip copied from it no longer refer to the same data. */
   function load(side: Side, bank: A2Bank) {
+    fileRequests.current[side]++
     setBanks((current) => ({ ...current, [side]: bank }))
-    if (side === 'destination') setBaseline(bank.programs.map((p) => p.raw))
+    if (side === 'destination') {
+      setBaseline(bank.programs.map((p) => p.raw))
+      setExportSnapshot(bank)
+    }
     setSelected(null)
-    if (clip?.from.side === side) setClip(null)
+    setClip((current) => current?.from.side === side ? null : current)
   }
 
   /** Runs an edit and reports its error (e.g. a chain conflict) instead of applying it. */
-  function edit(change: () => Banks, success: string) {
+  function edit(change: () => Banks, success: string | ((next: Banks) => string)) {
     try {
       const next = change()
       // A slot that receives another preset (paste, move, drop) starts again as unmodified; a rename keeps its state.
@@ -158,7 +143,7 @@ function App() {
         setBaseline((current) => after.programs.map((p, i) => (sameSound(before.programs[i].raw, p.raw) ? current[i] ?? p.raw : p.raw)))
       }
       setBanks(next)
-      setMessage(success)
+      setMessage(typeof success === 'string' ? success : success(next))
       return true
     } catch (e) {
       setMessage(errorMessage(e, t, t.operationFailed))
@@ -168,12 +153,21 @@ function App() {
 
   async function open(side: Side, file?: File) {
     if (!file) return
+    const request = ++fileRequests.current[side]
     try {
-      load(side, parseA2AllDump(await file.arrayBuffer()))
-      if (side === 'source') setSourceName(file.name)
-      setMessage(t.loaded(side, file.name))
+      if (file.size !== A2_ALL_DUMP_BYTES) throw new AppError('badSize', { size: file.size, expected: A2_ALL_DUMP_BYTES })
+      const bank = parseA2AllDump(await file.arrayBuffer())
+      if (request !== fileRequests.current[side]) return
+      const apply = () => {
+        load(side, bank)
+        if (side === 'source') setSourceName(file.name)
+        setMessage(t.loaded(side, file.name))
+      }
+      if (side === 'destination' && dirtyRef.current) {
+        setDialog({ title: t.replaceTitle(file.name), body: t.discardBody, preferCancel: true, confirmLabel: t.replace, onConfirm: apply })
+      } else apply()
     } catch (e) {
-      setMessage(errorMessage(e, t, t.cannotRead))
+      if (request === fileRequests.current[side]) setMessage(errorMessage(e, t, t.cannotRead))
     }
   }
 
@@ -200,6 +194,10 @@ function App() {
     if (!bank) return
     // Same rule as drag and drop: presets leave the source only as copies.
     if (cut && selected.side === 'source') return setMessage(t.sourceReadOnlyCut(shortcut('C')))
+    if (isEmptyProgram(bank.programs[selected.slot])) {
+      setClip(null)
+      return setMessage(t.errors.emptyOrigin())
+    }
     setClip(copyClip(banks, selected, cut))
     const name = programName(bank.programs[selected.slot])
     setMessage(cut ? t.cutFrom(name, selected) : t.copiedFrom(name, selected))
@@ -236,8 +234,9 @@ function App() {
       confirmLabel: t.renameConfirm,
       input: { value: programName(bank.programs[ref.slot]), maxLength: 7 },
       onConfirm: (name) => {
-        const renamed = setProgramName(bank.programs[ref.slot], name)
-        edit(() => ({ ...banks, destination: replaceProgram(bank, ref.slot, renamed) }), t.renamed(programName(bank.programs[ref.slot]), programName(renamed), ref))
+        const current = bank.programs[ref.slot]
+        edit(() => ({ ...banks, destination: replaceProgram(bank, ref.slot, renameProgram(current, name)) }),
+          (next) => t.renamed(programName(current), programName(next.destination!.programs[ref.slot]), ref))
       },
     })
   }
@@ -278,6 +277,8 @@ function App() {
     const mode = from && dropMode(from, to, e.altKey)
     dragEnd()
     if (!from || !mode) return
+    const origin = banks[from.side]?.programs[from.slot]
+    if (!origin || isEmptyProgram(origin)) return
     const clip = copyClip(banks, from)
     const name = programName(clip.program)
     const done = mode === 'copy'
@@ -289,7 +290,7 @@ function App() {
   // Cmd (macOS) / Ctrl (others) + C, X, V act on the selected slot; ⌫/Canc empties it; Esc cancels a pending cut.
   const onKey = useRef<(e: KeyboardEvent) => void>(() => {})
   onKey.current = (e) => {
-    if (dialog || importing || infoCard || infoSlot || isTextContext(e.target)) return
+    if (dialog || conflict || importing || infoCard || infoSlot || isTextContext(e.target)) return
     if (e.key === 'Escape' && clip?.cut) {
       setClip(null)
       return setMessage(t.cutCancelled)
@@ -342,10 +343,11 @@ function App() {
     }
     // Confirm only when the destination holds patches that would be lost.
     const patches = banks.destination?.programs.filter((p) => !isEmptyProgram(p)).length ?? 0
-    if (!patches) return create()
+    if (!patches && !dirty) return create()
     setDialog({
       title: t.newCardTitle,
-      body: t.newCardBody(patches),
+      body: dirty ? t.discardBody : t.newCardBody(patches),
+      preferCancel: true,
       confirmLabel: t.newCardConfirm,
       onConfirm: create,
     })
@@ -353,8 +355,13 @@ function App() {
 
   function exportDestination() {
     if (!banks.destination) return
-    download(banks.destination)
-    setMessage(t.exported)
+    try {
+      download(banks.destination)
+      setExportSnapshot(banks.destination)
+      setMessage(t.exported)
+    } catch {
+      setMessage(t.operationFailed)
+    }
   }
 
   return (
@@ -368,13 +375,14 @@ function App() {
           ))}
         </div>
       </header>
-      <CardLibrary cards={library.cards} failed={library.failed} active={sourceName} open={openLibraryCard} info={setInfoCard} onAdd={() => setImporting(true)} onDelete={deleteBrowserCard} />
+      {storageError && <p className="library-error" role="alert">{t.storageFailed}</p>}
+      <CardLibrary busy={busy} cards={library.cards} failed={library.failed} active={sourceName} open={openLibraryCard} info={setInfoCard} onAdd={() => setImporting(true)} onDelete={(card) => setDialog(deleteRequest(card))} />
       <section className="toolbar">
         <span className="toolbar-hint">{t.hint({ copy: shortcut('C'), cut: shortcut('X'), paste: shortcut('V'), alt: isMac ? '⌥' : 'Alt', del: isMac ? '⌫' : lang === 'it' ? 'Canc' : 'Del' })}</span>
       </section>
       <section className="banks">
         <Bank side="source" title={t.source} name={sourceName} bank={banks.source} selected={selected} select={setSelected} rename={rename} info={setInfoSlot} preview={preview} dnd={dnd} cut={clip?.cut ? clip.from : null} open={() => sourceFile.current?.click()} />
-        <Bank side="destination" title={t.destination} bank={banks.destination} selected={selected} select={setSelected} rename={rename} info={setInfoSlot} preview={preview} dnd={dnd} cut={clip?.cut ? clip.from : null} open={() => destinationFile.current?.click()} create={banks.source ? createDestination : undefined} exportCard={exportDestination} modified={modified} />
+        <Bank dirty={dirty} side="destination" title={t.destination} bank={banks.destination} selected={selected} select={setSelected} rename={rename} info={setInfoSlot} preview={preview} dnd={dnd} cut={clip?.cut ? clip.from : null} open={() => destinationFile.current?.click()} create={banks.source ? createDestination : undefined} exportCard={exportDestination} modified={modified} />
       </section>
       <footer className="app-footer">
         <span>{t.madeBy(APP_VERSION)}</span>
@@ -405,6 +413,7 @@ function App() {
         />
       )}
       {importing && <ImportDialog close={() => setImporting(false)} onFiles={importFiles} />}
+      {conflict && <Dialog request={conflict} close={closeConflict} />}
       {dialog && <Dialog request={dialog} close={() => setDialog(null)} />}
       <input hidden ref={sourceFile} type="file" accept=".syx" onChange={(e) => { open('source', e.target.files?.[0]); e.target.value = '' }} />
       <input hidden ref={destinationFile} type="file" accept=".syx" onChange={(e) => { open('destination', e.target.files?.[0]); e.target.value = '' }} />
@@ -413,18 +422,19 @@ function App() {
   )
 }
 
-function CardLibrary({ cards, failed, active, open, info, onAdd, onDelete }: { cards: LoadedCard[]; failed: string[]; active: string | null; open: (card: LoadedCard) => void; info: (card: LoadedCard) => void; onAdd: () => void; onDelete: (card: LoadedCard) => void }) {
+function CardLibrary({ busy, cards, failed, active, open, info, onAdd, onDelete }: { busy: boolean; cards: LoadedCard[]; failed: string[]; active: string | null; open: (card: LoadedCard) => void; info: (card: LoadedCard) => void; onAdd: () => void; onDelete: (card: LoadedCard) => void }) {
   const [filter, setFilter] = useState<CardGroup | 'all'>('all')
   const t = useT()
   const actions = (
     <div className="library-actions">
-      <button className="icon-button" onClick={onAdd}><NewIcon />{t.addCards}</button>
+      <button className="icon-button" disabled={busy} onClick={onAdd}><NewIcon />{t.addCards}</button>
     </div>
   )
   if (cards.length === 0) {
     return (
       <section className="library">
         <div className="library-head"><p className="eyebrow">{t.libraryTitle}</p>{actions}</div>
+        {failed.length > 0 && <p className="library-error">{t.unreadable(failed.join(', '))}</p>}
         <p className="library-empty">{t.libraryEmpty(<a href="https://korgaseries.info/user_cards.php" target="_blank" rel="noopener noreferrer">korgaseries.info</a>)}</p>
       </section>
     )
@@ -458,7 +468,7 @@ function CardLibrary({ cards, failed, active, open, info, onAdd, onDelete }: { c
             </button>
             <button className="info-button" onClick={() => info(card)} aria-label={t.detailsOf(cardName(card.file))} title={t.programsAndChains}><InfoIcon /></button>
             {card.source === 'browser' && (
-              <button className="info-button card-delete" onClick={() => onDelete(card)} aria-label={t.deleteCard(cardName(card.file))} title={t.deleteCard(cardName(card.file))}><TrashIcon /></button>
+              <button className="info-button card-delete" disabled={busy} onClick={() => onDelete(card)} aria-label={t.deleteCard(cardName(card.file))} title={t.deleteCard(cardName(card.file))}><TrashIcon /></button>
             )}
           </div>
         ))}
@@ -478,14 +488,14 @@ type Dnd = {
   end: () => void
 }
 
-type BankProps = { side: Side; title: string; name?: string | null; bank: A2Bank | null; selected: SlotRef | null; select: (value: SlotRef) => void; rename: (ref: SlotRef) => void; info: (ref: SlotRef) => void; preview: Preview; dnd: Dnd; cut: SlotRef | null; open: () => void; create?: () => void; exportCard?: () => void; modified?: boolean[] }
+type BankProps = { dirty?: boolean; side: Side; title: string; name?: string | null; bank: A2Bank | null; selected: SlotRef | null; select: (value: SlotRef) => void; rename: (ref: SlotRef) => void; info: (ref: SlotRef) => void; preview: Preview; dnd: Dnd; cut: SlotRef | null; open: () => void; create?: () => void; exportCard?: () => void; modified?: boolean[] }
 
-function Bank({ side, title, name, bank, selected, select, rename, info, preview, dnd, cut, open, create, exportCard, modified }: BankProps) {
+function Bank({ dirty, side, title, name, bank, selected, select, rename, info, preview, dnd, cut, open, create, exportCard, modified }: BankProps) {
   const t = useT()
   return (
     <section className="bank">
       <div className="bank-head">
-        <div><h2>{title}{bank && name && <span className="bank-name" title={name}>{cardName(name)}</span>}</h2></div>
+        <div><h2>{title}{bank && name && <span className="bank-name" title={name}>{cardName(name)}</span>}</h2>{dirty && <p className="export-warning">{t.unexported}</p>}</div>
         <div>
           <button className="icon-button" onClick={open}><OpenIcon />{t.openDump}</button>
           {create && <button className="icon-button new-card" onClick={create}><NewIcon />{t.newCard}</button>}

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { setProgramName } from './a2sysex'
 import type { LoadedCard } from './cards'
-import { buildPreviewIndex, computePeaks, soundKey } from './previews'
+import { buildPreviewIndex, computePeaks, previewFor, soundKey } from './previews'
 import { syntheticBank } from './test-fixtures'
 
 const card = (file: string, seed: number): LoadedCard => ({ file, url: '', bank: syntheticBank(seed), externalChains: 0, source: 'browser' })
@@ -15,12 +15,25 @@ describe('audio previews', () => {
     expect(soundKey(edited)).not.toBe(soundKey(program.raw))
   })
 
+  it('checks external chain data even when the program bytes match', () => {
+    const a = card('FIRST.SYX', 1)
+    const b = card('SECOND.SYX', 2)
+    a.bank.programs[0].raw[0] = 0x81
+    b.bank.programs[0] = a.bank.programs[0]
+    const raw = a.bank.programs[0].raw
+    const index = buildPreviewIndex([a, b], { 'FIRST/00': 'a', 'SECOND/00': 'b', 'FIRST/01': 'internal' })
+    expect(previewFor(index, raw, a.bank.chainPacked.slice())).toBe('a')
+    expect(previewFor(index, raw, b.bank.chainPacked)).toBe('b')
+    expect(previewFor(index, raw, syntheticBank(3).chainPacked)).toBeUndefined()
+    expect(previewFor(index, a.bank.programs[1].raw, b.bank.chainPacked)).toBe('internal')
+  })
+
   it('indexes only the slots that have a file, by card folder and slot number', () => {
     const guit1 = card('GUIT1.SYX', 1)
     const index = buildPreviewIndex([guit1, card('NYC.SYX', 2)], { 'GUIT1/00': 'valves.m4a', 'GUIT1/42': 'other.m4a' })
     expect(index.size).toBe(2)
-    expect(index.get(soundKey(guit1.bank.programs[0].raw))).toBe('valves.m4a')
-    expect(index.get(soundKey(guit1.bank.programs[1].raw))).toBeUndefined()
+    expect(previewFor(index, guit1.bank.programs[0].raw, guit1.bank.chainPacked)).toBe('valves.m4a')
+    expect(previewFor(index, guit1.bank.programs[1].raw, guit1.bank.chainPacked)).toBeUndefined()
   })
 })
 

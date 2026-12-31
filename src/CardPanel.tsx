@@ -248,7 +248,7 @@ function ChainRow({ chain }: { chain: ChainInfo }) {
             <span className="fx-slot">FX{fx + 1}</span>
             <div>
               <strong>{slot.name}</strong>
-              {slot.module && <span className="fx-tag">modulo card</span>}
+              {slot.module && <span className="fx-tag">{t.cardModule}</span>}
               <p className="fx-variants">{(slot.module?.names ?? slot.group?.variants ?? []).join(' · ')}</p>
             </div>
           </div>

@@ -100,3 +100,20 @@ describe.skipIf(syxFiles.length === 0)('real A2 card dumps', () => {
     expect(bank.programs[0].raw[0]).toBe(0x81)
   })
 })
+
+describe('A2 SysEx framing', () => {
+  it('only accepts 3n channel bytes, preserving all 16 valid channels', () => {
+    const data = syntheticBank().bytes.slice()
+    for (let byte = 0; byte <= 255; byte++) {
+      data[2] = byte
+      if (byte >= 0x30 && byte <= 0x3f) expect(serializeA2AllDump(parseA2AllDump(data.buffer))[2]).toBe(byte)
+      else expect(() => parseA2AllDump(data.buffer)).toThrow(/header/)
+    }
+  })
+
+  it.each([5, 5 + CHAIN_PACKED_BYTES - 1, 5 + CHAIN_PACKED_BYTES, A2_ALL_DUMP_BYTES - 2])('rejects a status byte at %i', (index) => {
+    const bytes = syntheticBank().bytes.slice()
+    bytes[index] = 0xf7
+    expect(() => parseA2AllDump(bytes.buffer)).toThrow(/7-bit/)
+  })
+})
